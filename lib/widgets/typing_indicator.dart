@@ -64,10 +64,10 @@ class _TypingIndicatorState extends State<TypingIndicator>
             width: 30,
             height: 30,
             decoration: BoxDecoration(
-              color: theme.colorScheme.primary.withOpacity(0.15),
+              color: theme.colorScheme.primary.withValues(alpha: 0.15),
               shape: BoxShape.circle,
               border: Border.all(
-                color: theme.colorScheme.primary.withOpacity(0.3),
+                color: theme.colorScheme.primary.withValues(alpha: 0.3),
               ),
             ),
             child: Icon(
@@ -88,7 +88,7 @@ class _TypingIndicatorState extends State<TypingIndicator>
                 bottomRight: Radius.circular(18),
               ),
               border: Border.all(
-                color: theme.colorScheme.outline.withOpacity(0.4),
+                color: theme.colorScheme.outline.withValues(alpha: 0.4),
               ),
             ),
             child: Row(
@@ -104,7 +104,7 @@ class _TypingIndicatorState extends State<TypingIndicator>
                         height: 7,
                         margin: const EdgeInsets.symmetric(horizontal: 2),
                         decoration: BoxDecoration(
-                          color: theme.colorScheme.primary.withOpacity(0.7),
+                          color: theme.colorScheme.primary.withValues(alpha: 0.7),
                           shape: BoxShape.circle,
                         ),
                       ),

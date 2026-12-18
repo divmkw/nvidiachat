@@ -1,14 +1,68 @@
 import 'dart:convert';
-import 'dart:typed_data';
+import 'package:url_launcher/url_launcher.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 // import 'package:image_gallery_saver/image_gallery_saver.dart';
 import 'package:image_gallery_saver_plus/image_gallery_saver_plus.dart';
 import '../models/chat_message.dart';
 
+class _SourceLink extends StatelessWidget {
+  const _SourceLink(this.number, this.source);
+  final int number;
+  final String source;
+
+  @override
+  Widget build(BuildContext context) {
+    final url = Uri.tryParse(source);
+    if (url == null ||
+        !['https', 'http'].contains(url.scheme) ||
+        url.host.isEmpty ||
+        url.userInfo.isNotEmpty) {
+      return const SizedBox.shrink();
+    }
+    return Tooltip(
+      message: source,
+      child: ActionChip(
+        avatar: const Icon(Icons.open_in_new, size: 14),
+        label: Text('[$number] ${url.host}', overflow: TextOverflow.ellipsis),
+        onPressed: () async {
+          try {
+            if (await launchUrl(url, mode: LaunchMode.externalApplication)) {
+              return;
+            }
+          } catch (_) {}
+          if (context.mounted) {
+            ScaffoldMessenger.of(context).showSnackBar(
+              SnackBar(
+                content: const Text('Could not open source.'),
+                action: SnackBarAction(
+                  label: 'Copy link',
+                  onPressed: () =>
+                      Clipboard.setData(ClipboardData(text: source)),
+                ),
+              ),
+            );
+          }
+        },
+      ),
+    );
+  }
+}
+
 class MessageBubble extends StatelessWidget {
   final ChatMessage message;
-  const MessageBubble({super.key, required this.message});
+
+  /// True while this reply is still being streamed in; shows a trailing
+  /// cursor. The text is laid out incrementally by [SelectableText] and each
+  /// list item sits behind its own repaint boundary, so a growing reply does
+  /// not repaint other bubbles.
+  final bool isStreaming;
+
+  const MessageBubble({
+    super.key,
+    required this.message,
+    this.isStreaming = false,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -24,28 +78,26 @@ class MessageBubble extends StatelessWidget {
     final bubbleColor = isUser
         ? theme.colorScheme.primary
         : message.isError
-            ? theme.colorScheme.error.withOpacity(0.12)
-            : isDark
-                ? const Color(0xFF1C1C28)
-                : Colors.white;
+        ? theme.colorScheme.error.withValues(alpha: 0.12)
+        : isDark
+        ? const Color(0xFF1C1C28)
+        : Colors.white;
 
     final textColor = isUser
         ? Colors.black
         : message.isError
-            ? theme.colorScheme.error
-            : theme.colorScheme.onSurface;
+        ? theme.colorScheme.error
+        : theme.colorScheme.onSurface;
 
     return Padding(
       padding: const EdgeInsets.symmetric(vertical: 4),
       child: Row(
-        mainAxisAlignment:
-            isUser ? MainAxisAlignment.end : MainAxisAlignment.start,
+        mainAxisAlignment: isUser
+            ? MainAxisAlignment.end
+            : MainAxisAlignment.start,
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
-          if (!isUser) ...[
-            _AiAvatar(theme: theme),
-            const SizedBox(width: 8),
-          ],
+          if (!isUser) ...[_AiAvatar(theme: theme), const SizedBox(width: 8)],
           Flexible(
             child: GestureDetector(
               onLongPress: () {
@@ -60,7 +112,7 @@ class MessageBubble extends StatelessWidget {
               },
               child: Container(
                 constraints: BoxConstraints(
-                  maxWidth: MediaQuery.of(context).size.width * 0.78,
+                  maxWidth: MediaQuery.sizeOf(context).width * 0.78,
                 ),
                 decoration: BoxDecoration(
                   color: bubbleColor,
@@ -74,13 +126,16 @@ class MessageBubble extends StatelessWidget {
                       ? null
                       : Border.all(
                           color: message.isError
-                              ? theme.colorScheme.error.withOpacity(0.3)
-                              : theme.colorScheme.outline.withOpacity(0.5),
+                              ? theme.colorScheme.error.withValues(alpha: 0.3)
+                              : theme.colorScheme.outline.withValues(
+                                  alpha: 0.5,
+                                ),
                         ),
                   boxShadow: [
                     BoxShadow(
-                      color:
-                          Colors.black.withOpacity(isDark ? 0.2 : 0.06),
+                      color: Colors.black.withValues(
+                        alpha: isDark ? 0.2 : 0.06,
+                      ),
                       blurRadius: 8,
                       offset: const Offset(0, 2),
                     ),
@@ -96,42 +151,61 @@ class MessageBubble extends StatelessWidget {
                           topLeft: const Radius.circular(17),
                           topRight: const Radius.circular(17),
                           bottomLeft: Radius.circular(
-                              message.content.isEmpty
-                                  ? (isUser ? 17 : 4)
-                                  : 0),
-                          bottomRight: Radius.circular(
-                              message.content.isEmpty
-                                  ? (isUser ? 4 : 17)
-                                  : 0),
-                        ),
-                        child: Image.memory(
-                          base64Decode(message.imageBase64!),
-                          fit: BoxFit.cover,
-                          width: double.infinity,
-                          errorBuilder: (_, __, ___) => Container(
-                            height: 80,
-                            color: Colors.grey.withOpacity(0.2),
-                            alignment: Alignment.center,
-                            child: const Icon(Icons.broken_image_outlined,
-                                color: Colors.grey),
+                            message.content.isEmpty ? (isUser ? 17 : 4) : 0,
                           ),
+                          bottomRight: Radius.circular(
+                            message.content.isEmpty ? (isUser ? 4 : 17) : 0,
+                          ),
+                        ),
+                        child: _Base64Image(
+                          base64: message.imageBase64!,
+                          errorHeight: 80,
                         ),
                       ),
                     // Text
                     if (message.content.isNotEmpty)
                       Padding(
                         padding: const EdgeInsets.symmetric(
-                            horizontal: 16, vertical: 12),
-                        child: SelectableText(
-                          message.content,
+                          horizontal: 16,
+                          vertical: 12,
+                        ),
+                        child: SelectableText.rich(
+                          TextSpan(
+                            text: message.content,
+                            children: [
+                              if (isStreaming)
+                                TextSpan(
+                                  text: ' ▍',
+                                  style: TextStyle(
+                                    color: theme.colorScheme.primary.withValues(
+                                      alpha: 0.7,
+                                    ),
+                                  ),
+                                ),
+                            ],
+                          ),
                           style: TextStyle(
-                              fontSize: 15,
-                              height: 1.5,
-                              color: textColor),
+                            fontSize: 15,
+                            height: 1.5,
+                            color: textColor,
+                          ),
                         ),
                       )
                     else if (!message.hasImage)
                       const SizedBox(height: 4),
+                    if (message.sources.isNotEmpty &&
+                        message.content.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+                        child: Wrap(
+                          spacing: 6,
+                          children: [
+                            for (final (index, source)
+                                in message.sources.indexed)
+                              _SourceLink(index + 1, source),
+                          ],
+                        ),
+                      ),
                   ],
                 ),
               ),
@@ -199,9 +273,7 @@ class _GeneratedImageBubbleState extends State<_GeneratedImageBubble> {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: Text(
-              success
-                  ? '✅ Image saved to gallery'
-                  : '❌ Could not save image',
+              success ? '✅ Image saved to gallery' : '❌ Could not save image',
             ),
             behavior: SnackBarBehavior.floating,
             duration: const Duration(seconds: 2),
@@ -244,30 +316,38 @@ class _GeneratedImageBubbleState extends State<_GeneratedImageBubble> {
             width: 30,
             height: 30,
             decoration: BoxDecoration(
-              color: Colors.purple.withOpacity(0.15),
+              color: Colors.purple.withValues(alpha: 0.15),
               shape: BoxShape.circle,
               border: Border.all(
-                  color: Colors.purple.withOpacity(0.4), width: 1),
+                color: Colors.purple.withValues(alpha: 0.4),
+                width: 1,
+              ),
             ),
-            child: const Icon(Icons.palette_rounded,
-                size: 14, color: Colors.purple),
+            child: const Icon(
+              Icons.palette_rounded,
+              size: 14,
+              color: Colors.purple,
+            ),
           ),
           const SizedBox(width: 8),
 
           Flexible(
             child: Container(
               constraints: BoxConstraints(
-                maxWidth: MediaQuery.of(context).size.width * 0.82,
+                maxWidth: MediaQuery.sizeOf(context).width * 0.82,
               ),
               decoration: BoxDecoration(
                 color: isDark ? const Color(0xFF1C1C28) : Colors.white,
                 borderRadius: BorderRadius.circular(18),
                 border: Border.all(
-                    color: Colors.purple.withOpacity(0.35), width: 1.5),
+                  color: Colors.purple.withValues(alpha: 0.35),
+                  width: 1.5,
+                ),
                 boxShadow: [
                   BoxShadow(
-                    color:
-                        Colors.purple.withOpacity(isDark ? 0.15 : 0.08),
+                    color: Colors.purple.withValues(
+                      alpha: isDark ? 0.15 : 0.08,
+                    ),
                     blurRadius: 16,
                     offset: const Offset(0, 4),
                   ),
@@ -279,18 +359,11 @@ class _GeneratedImageBubbleState extends State<_GeneratedImageBubble> {
                   // ── Generated image ─────────────────────────────────
                   ClipRRect(
                     borderRadius: const BorderRadius.vertical(
-                        top: Radius.circular(17)),
-                    child: Image.memory(
-                      _bytes,
-                      fit: BoxFit.cover,
-                      width: double.infinity,
-                      errorBuilder: (_, __, ___) => Container(
-                        height: 120,
-                        color: Colors.grey.withOpacity(0.2),
-                        alignment: Alignment.center,
-                        child: const Icon(Icons.broken_image_outlined,
-                            color: Colors.grey),
-                      ),
+                      top: Radius.circular(17),
+                    ),
+                    child: _Base64Image(
+                      base64: widget.message.imageBase64!,
+                      errorHeight: 120,
                     ),
                   ),
 
@@ -303,12 +376,15 @@ class _GeneratedImageBubbleState extends State<_GeneratedImageBubble> {
                         // Model badge
                         Container(
                           padding: const EdgeInsets.symmetric(
-                              horizontal: 7, vertical: 2),
+                            horizontal: 7,
+                            vertical: 2,
+                          ),
                           decoration: BoxDecoration(
-                            color: Colors.purple.withOpacity(0.12),
+                            color: Colors.purple.withValues(alpha: 0.12),
                             borderRadius: BorderRadius.circular(6),
                             border: Border.all(
-                                color: Colors.purple.withOpacity(0.3)),
+                              color: Colors.purple.withValues(alpha: 0.3),
+                            ),
                           ),
                           child: const Text(
                             '🎨  Stable Diffusion XL',
@@ -330,8 +406,9 @@ class _GeneratedImageBubbleState extends State<_GeneratedImageBubble> {
                             style: TextStyle(
                               fontSize: 12,
                               height: 1.4,
-                              color: theme.colorScheme.onSurface
-                                  .withOpacity(0.55),
+                              color: theme.colorScheme.onSurface.withValues(
+                                alpha: 0.55,
+                              ),
                             ),
                           ),
                         ],
@@ -346,8 +423,8 @@ class _GeneratedImageBubbleState extends State<_GeneratedImageBubble> {
                               icon: _saving
                                   ? null // spinner shown instead
                                   : (_saved
-                                      ? Icons.check_rounded
-                                      : Icons.download_rounded),
+                                        ? Icons.check_rounded
+                                        : Icons.download_rounded),
                               label: _saving
                                   ? 'Saving…'
                                   : (_saved ? 'Saved!' : 'Save to gallery'),
@@ -379,6 +456,65 @@ class _GeneratedImageBubbleState extends State<_GeneratedImageBubble> {
   }
 }
 
+// ── Cached base64 image ───────────────────────────────────────────────────────
+
+/// Decodes [base64] once and reuses the same [MemoryImage] across rebuilds,
+/// so frequent parent rebuilds (e.g. while a reply streams in) neither
+/// re-decode the data nor make the image flicker.
+class _Base64Image extends StatefulWidget {
+  final String base64;
+  final double errorHeight;
+
+  const _Base64Image({required this.base64, this.errorHeight = 80});
+
+  @override
+  State<_Base64Image> createState() => _Base64ImageState();
+}
+
+class _Base64ImageState extends State<_Base64Image> {
+  ImageProvider? _provider;
+
+  @override
+  void initState() {
+    super.initState();
+    _decode();
+  }
+
+  @override
+  void didUpdateWidget(_Base64Image oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.base64 != widget.base64) _decode();
+  }
+
+  void _decode() {
+    try {
+      _provider = MemoryImage(base64Decode(widget.base64));
+    } catch (_) {
+      _provider = null;
+    }
+  }
+
+  Widget _error() => Container(
+    height: widget.errorHeight,
+    color: Colors.grey.withValues(alpha: 0.2),
+    alignment: Alignment.center,
+    child: const Icon(Icons.broken_image_outlined, color: Colors.grey),
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final provider = _provider;
+    if (provider == null) return _error();
+    return Image(
+      image: provider,
+      fit: BoxFit.cover,
+      width: double.infinity,
+      gaplessPlayback: true,
+      errorBuilder: (_, _, _) => _error(),
+    );
+  }
+}
+
 // ── Reusable action chip ──────────────────────────────────────────────────────
 
 class _ActionChip extends StatelessWidget {
@@ -401,23 +537,22 @@ class _ActionChip extends StatelessWidget {
     final theme = Theme.of(context);
 
     final Color chipColor = isSuccess
-        ? Colors.green.withOpacity(0.12)
-        : theme.colorScheme.outline.withOpacity(0.08);
+        ? Colors.green.withValues(alpha: 0.12)
+        : theme.colorScheme.outline.withValues(alpha: 0.08);
 
     final Color borderColor = isSuccess
-        ? Colors.green.withOpacity(0.4)
-        : theme.colorScheme.outline.withOpacity(0.3);
+        ? Colors.green.withValues(alpha: 0.4)
+        : theme.colorScheme.outline.withValues(alpha: 0.3);
 
     final Color iconColor = isSuccess
         ? Colors.green
-        : theme.colorScheme.onSurface.withOpacity(0.6);
+        : theme.colorScheme.onSurface.withValues(alpha: 0.6);
 
     return GestureDetector(
       onTap: isLoading ? null : onTap,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 200),
-        padding:
-            const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
         decoration: BoxDecoration(
           color: chipColor,
           borderRadius: BorderRadius.circular(8),
@@ -432,7 +567,7 @@ class _ActionChip extends StatelessWidget {
                 height: 11,
                 child: CircularProgressIndicator(
                   strokeWidth: 1.5,
-                  color: theme.colorScheme.onSurface.withOpacity(0.5),
+                  color: theme.colorScheme.onSurface.withValues(alpha: 0.5),
                 ),
               )
             else if (icon != null)
@@ -442,11 +577,10 @@ class _ActionChip extends StatelessWidget {
               label,
               style: TextStyle(
                 fontSize: 11,
-                fontWeight:
-                    isSuccess ? FontWeight.w600 : FontWeight.normal,
+                fontWeight: isSuccess ? FontWeight.w600 : FontWeight.normal,
                 color: isSuccess
                     ? Colors.green
-                    : theme.colorScheme.onSurface.withOpacity(0.6),
+                    : theme.colorScheme.onSurface.withValues(alpha: 0.6),
               ),
             ),
           ],
@@ -468,13 +602,18 @@ class _AiAvatar extends StatelessWidget {
       width: 30,
       height: 30,
       decoration: BoxDecoration(
-        color: theme.colorScheme.primary.withOpacity(0.15),
+        color: theme.colorScheme.primary.withValues(alpha: 0.15),
         shape: BoxShape.circle,
         border: Border.all(
-            color: theme.colorScheme.primary.withOpacity(0.3), width: 1),
+          color: theme.colorScheme.primary.withValues(alpha: 0.3),
+          width: 1,
+        ),
       ),
-      child: Icon(Icons.auto_awesome_rounded,
-          size: 14, color: theme.colorScheme.primary),
+      child: Icon(
+        Icons.auto_awesome_rounded,
+        size: 14,
+        color: theme.colorScheme.primary,
+      ),
     );
   }
 }

@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
+import 'keys_screen.dart';
 import 'package:shared_preferences/shared_preferences.dart';
-import '../services/nvidia_api_service.dart';
+import '../services/model_registry.dart';
+import '../services/key_ring.dart';
+import '../services/api_provider.dart';
+import '../widgets/model_picker.dart';
 
 // ─── Preset roles / personas ──────────────────────────────────────────────────
 class SystemPreset {
@@ -72,28 +75,37 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsScreenState extends State<SettingsScreen> {
-  late TextEditingController _apiKeyController;
   late TextEditingController _systemPromptController;
   late String _selectedModel;
   late double _temperature;
   late int _maxTokens;
-  bool _obscureKey = true;
+  late ApiProvider _provider;
+
   int _selectedPresetIndex = 0;
 
   @override
   void initState() {
     super.initState();
-    _apiKeyController = TextEditingController(
-      text: widget.prefs.getString('nvidia_api_key') ?? '',
-    );
-    _selectedModel = widget.prefs.getString('selected_model') ??
-        NvidiaApiService.defaultModel;
+    _provider = ApiProvider.parse(widget.prefs.getString('api_provider'));
+    _selectedModel =
+        widget.prefs.getString('${_provider.name}_selected_model') ??
+        _provider.defaultModel;
     _temperature = widget.prefs.getDouble('temperature') ?? 0.7;
     _maxTokens = widget.prefs.getInt('max_tokens') ?? 1024;
 
     final savedPrompt = widget.prefs.getString('system_prompt') ?? '';
     _systemPromptController = TextEditingController(text: savedPrompt);
     _selectedPresetIndex = _findPresetIndex(savedPrompt);
+  }
+
+  void _selectProvider(ApiProvider provider) {
+    setState(() {
+      _provider = provider;
+      _selectedModel =
+          widget.prefs.getString('${provider.name}_selected_model') ??
+          provider.defaultModel;
+    });
+    ModelRegistry.forProvider(provider).refresh(force: true);
   }
 
   int _findPresetIndex(String prompt) {
@@ -105,7 +117,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
 
   @override
   void dispose() {
-    _apiKeyController.dispose();
     _systemPromptController.dispose();
     super.dispose();
   }
@@ -128,13 +139,18 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _saveSettings() async {
+    await widget.prefs.setString('api_provider', _provider.name);
     await widget.prefs.setString(
-        'nvidia_api_key', _apiKeyController.text.trim());
-    await widget.prefs.setString('selected_model', _selectedModel);
+      '${_provider.name}_selected_model',
+      _selectedModel,
+    );
     await widget.prefs.setDouble('temperature', _temperature);
     await widget.prefs.setInt('max_tokens', _maxTokens);
     await widget.prefs.setString(
-        'system_prompt', _systemPromptController.text.trim());
+      'system_prompt',
+      _systemPromptController.text.trim(),
+    );
+    ModelRegistry.forProvider(_provider).refresh(force: true);
 
     if (mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
@@ -152,6 +168,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final isDefault = kSystemPresets[_selectedPresetIndex].label == 'Default';
+    final contextLength = ModelRegistry.forProvider(
+      _provider,
+    ).byId(_selectedModel)?.contextLength;
+    final tokenSliderMax = contextLength ?? (_maxTokens > 0 ? _maxTokens : 1);
+    final displayedMaxTokens = _maxTokens.clamp(1, tokenSliderMax).toInt();
 
     return Scaffold(
       appBar: AppBar(
@@ -172,110 +193,59 @@ class _SettingsScreenState extends State<SettingsScreen> {
       body: ListView(
         padding: const EdgeInsets.all(16),
         children: [
-
           // ── Authentication ─────────────────────────────────────────────
           _SectionHeader(title: 'Authentication'),
           _SettingsCard(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Row(
-                  children: [
-                    const Expanded(
-                      child: Text('NVIDIA API Key',
-                          style: TextStyle(
-                              fontWeight: FontWeight.w600, fontSize: 14)),
-                    ),
-                    GestureDetector(
-                      onTap: () async {
-                        const url =
-                            'https://build.nvidia.com/explore/discover';
-                        await Clipboard.setData(
-                            const ClipboardData(text: url));
-                        if (context.mounted) {
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                                content: Text('URL copied to clipboard')),
-                          );
-                        }
-                      },
-                      child: Text(
-                        'Get free key →',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: theme.colorScheme.primary,
-                          decoration: TextDecoration.underline,
-                        ),
+                DropdownButtonFormField<ApiProvider>(
+                  value: _provider,
+                  decoration: const InputDecoration(labelText: 'Provider'),
+                  items: [
+                    for (final provider in ApiProvider.values)
+                      DropdownMenuItem(
+                        value: provider,
+                        child: Text(provider.label),
                       ),
-                    ),
                   ],
+                  onChanged: (provider) {
+                    if (provider != null) _selectProvider(provider);
+                  },
                 ),
-                const SizedBox(height: 10),
-                TextField(
-                  controller: _apiKeyController,
-                  obscureText: _obscureKey,
-                  style: const TextStyle(
-                      fontSize: 14, fontFamily: 'monospace'),
-                  decoration: InputDecoration(
-                    hintText: 'nvapi-xxxxxxxxxxxxxxxxxxxx',
-                    suffixIcon: IconButton(
-                      icon: Icon(
-                        _obscureKey
-                            ? Icons.visibility_outlined
-                            : Icons.visibility_off_outlined,
-                        size: 20,
-                      ),
-                      onPressed: () =>
-                          setState(() => _obscureKey = !_obscureKey),
-                    ),
+                const SizedBox(height: 14),
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.key_rounded),
+                  title: const Text('API keys & usage'),
+                  subtitle: Text(
+                    KeyRing.of(_provider).current?.label ??
+                        'Select or add a key',
                   ),
-                ),
-                const SizedBox(height: 8),
-                Text(
-                  'Your API key is stored locally and never shared.',
-                  style: TextStyle(
-                      fontSize: 11,
-                      color: theme.colorScheme.onSurface.withOpacity(0.5)),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () async {
+                    await openKeys(context, _provider, widget.prefs);
+                    if (mounted) setState(() {});
+                  },
                 ),
               ],
             ),
           ),
-
-          // ── Model ──────────────────────────────────────────────────────
           const SizedBox(height: 20),
           _SectionHeader(title: 'Model'),
           _SettingsCard(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text('AI Model',
-                    style: TextStyle(
-                        fontWeight: FontWeight.w600, fontSize: 14)),
+                const Text(
+                  'AI Model',
+                  style: TextStyle(fontWeight: FontWeight.w600, fontSize: 14),
+                ),
                 const SizedBox(height: 10),
-                Container(
-                  decoration: BoxDecoration(
-                    border: Border.all(
-                        color: theme.colorScheme.outline.withOpacity(0.5)),
-                    borderRadius: BorderRadius.circular(12),
-                  ),
-                  child: DropdownButtonHideUnderline(
-                    child: DropdownButton<String>(
-                      value: _selectedModel,
-                      isExpanded: true,
-                      padding: const EdgeInsets.symmetric(horizontal: 16),
-                      borderRadius: BorderRadius.circular(12),
-                      items: NvidiaApiService.availableModels.map((m) {
-                        return DropdownMenuItem<String>(
-                          value: m['id'],
-                          child: Text(m['name']!,
-                              style: const TextStyle(fontSize: 14)),
-                        );
-                      }).toList(),
-                      onChanged: (v) {
-                        if (v != null) setState(() => _selectedModel = v);
-                      },
-                    ),
-                  ),
+                ModelPickerTile(
+                  modelId: _selectedModel,
+                  registry: ModelRegistry.forProvider(_provider),
+                  onChanged: (id) => setState(() => _selectedModel = id),
                 ),
               ],
             ),
@@ -288,7 +258,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-
                 // Title row
                 Row(
                   children: [
@@ -296,9 +265,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
-                          Text('System Prompt',
-                              style: TextStyle(
-                                  fontWeight: FontWeight.w600, fontSize: 14)),
+                          Text(
+                            'System Prompt',
+                            style: TextStyle(
+                              fontWeight: FontWeight.w600,
+                              fontSize: 14,
+                            ),
+                          ),
                           SizedBox(height: 2),
                           Text(
                             'Defines the AI\'s role, rules, and behaviour.',
@@ -311,12 +284,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       TextButton.icon(
                         onPressed: _clearSystemPrompt,
                         icon: const Icon(Icons.clear_rounded, size: 14),
-                        label: const Text('Reset',
-                            style: TextStyle(fontSize: 12)),
+                        label: const Text(
+                          'Reset',
+                          style: TextStyle(fontSize: 12),
+                        ),
                         style: TextButton.styleFrom(
                           foregroundColor: theme.colorScheme.error,
                           padding: const EdgeInsets.symmetric(
-                              horizontal: 8, vertical: 4),
+                            horizontal: 8,
+                            vertical: 4,
+                          ),
                         ),
                       ),
                   ],
@@ -330,7 +307,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                   style: TextStyle(
                     fontSize: 12,
                     fontWeight: FontWeight.w600,
-                    color: theme.colorScheme.onSurface.withOpacity(0.5),
+                    color: theme.colorScheme.onSurface.withValues(alpha: 0.5),
                     letterSpacing: 0.4,
                   ),
                 ),
@@ -346,24 +323,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       child: AnimatedContainer(
                         duration: const Duration(milliseconds: 160),
                         padding: const EdgeInsets.symmetric(
-                            horizontal: 12, vertical: 7),
+                          horizontal: 12,
+                          vertical: 7,
+                        ),
                         decoration: BoxDecoration(
                           color: isSelected
-                              ? theme.colorScheme.primary.withOpacity(0.12)
+                              ? theme.colorScheme.primary.withValues(
+                                  alpha: 0.12,
+                                )
                               : Colors.transparent,
                           borderRadius: BorderRadius.circular(20),
                           border: Border.all(
                             color: isSelected
                                 ? theme.colorScheme.primary
-                                : theme.colorScheme.outline.withOpacity(0.45),
+                                : theme.colorScheme.outline.withValues(
+                                    alpha: 0.45,
+                                  ),
                             width: isSelected ? 1.5 : 1.0,
                           ),
                         ),
                         child: Row(
                           mainAxisSize: MainAxisSize.min,
                           children: [
-                            Text(preset.icon,
-                                style: const TextStyle(fontSize: 14)),
+                            Text(
+                              preset.icon,
+                              style: const TextStyle(fontSize: 14),
+                            ),
                             const SizedBox(width: 6),
                             Text(
                               preset.label,
@@ -396,14 +381,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     // Auto-switch to Custom if user edits manually
                     final matched = _findPresetIndex(v);
                     if (matched != _selectedPresetIndex) {
-                      setState(() =>
-                          _selectedPresetIndex = kSystemPresets.length - 1);
+                      setState(
+                        () => _selectedPresetIndex = kSystemPresets.length - 1,
+                      );
                     }
                   },
                   style: TextStyle(
-                      fontSize: 14,
-                      height: 1.55,
-                      color: theme.colorScheme.onSurface),
+                    fontSize: 14,
+                    height: 1.55,
+                    color: theme.colorScheme.onSurface,
+                  ),
                   decoration: InputDecoration(
                     hintText: isDefault
                         ? 'No system prompt — AI uses its default behaviour.'
@@ -412,16 +399,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     alignLabelWithHint: true,
                     contentPadding: const EdgeInsets.all(14),
                     border: OutlineInputBorder(
-                        borderRadius: BorderRadius.circular(12)),
+                      borderRadius: BorderRadius.circular(12),
+                    ),
                     enabledBorder: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(12),
                       borderSide: BorderSide(
-                          color: theme.colorScheme.outline.withOpacity(0.5)),
+                        color: theme.colorScheme.outline.withValues(alpha: 0.5),
+                      ),
                     ),
                     focusedBorder: OutlineInputBorder(
                       borderRadius: BorderRadius.circular(12),
                       borderSide: BorderSide(
-                          color: theme.colorScheme.primary, width: 1.5),
+                        color: theme.colorScheme.primary,
+                        width: 1.5,
+                      ),
                     ),
                   ),
                 ),
@@ -432,27 +423,32 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 Container(
                   padding: const EdgeInsets.all(10),
                   decoration: BoxDecoration(
-                    color: theme.colorScheme.primary.withOpacity(0.06),
+                    color: theme.colorScheme.primary.withValues(alpha: 0.06),
                     borderRadius: BorderRadius.circular(10),
                     border: Border.all(
-                        color: theme.colorScheme.primary.withOpacity(0.2)),
+                      color: theme.colorScheme.primary.withValues(alpha: 0.2),
+                    ),
                   ),
                   child: Row(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Icon(Icons.info_outline_rounded,
-                          size: 14,
-                          color: theme.colorScheme.primary.withOpacity(0.8)),
+                      Icon(
+                        Icons.info_outline_rounded,
+                        size: 14,
+                        color: theme.colorScheme.primary.withValues(alpha: 0.8),
+                      ),
                       const SizedBox(width: 8),
                       Expanded(
                         child: Text(
-                          'This is sent as the "system" role to the NVIDIA API before '
+                          'This is sent as the "system" role to the ${_provider.label} API before '
                           'every conversation, telling the AI how to act. '
                           'Pick a preset or write your own rules.',
                           style: TextStyle(
                             fontSize: 11.5,
                             height: 1.5,
-                            color: theme.colorScheme.onSurface.withOpacity(0.6),
+                            color: theme.colorScheme.onSurface.withValues(
+                              alpha: 0.6,
+                            ),
                           ),
                         ),
                       ),
@@ -483,11 +479,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                 _SliderTile(
                   label: 'Max Tokens',
                   subtitle: 'Maximum length of each response',
-                  value: _maxTokens.toDouble(),
-                  min: 128,
-                  max: 4096,
+                  value: displayedMaxTokens.toDouble(),
+                  min: 1,
+                  max: tokenSliderMax.toDouble(),
                   divisions: 30,
-                  displayValue: _maxTokens.toString(),
+                  displayValue: displayedMaxTokens.toString(),
                   onChanged: (v) => setState(() => _maxTokens = v.round()),
                 ),
               ],
@@ -500,7 +496,8 @@ class _SettingsScreenState extends State<SettingsScreen> {
             style: ElevatedButton.styleFrom(
               padding: const EdgeInsets.symmetric(vertical: 14),
               shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14)),
+                borderRadius: BorderRadius.circular(14),
+              ),
             ),
             child: const Text(
               'Save Settings',
@@ -549,8 +546,9 @@ class _SettingsCard extends StatelessWidget {
       decoration: BoxDecoration(
         color: theme.colorScheme.surfaceContainerHighest,
         borderRadius: BorderRadius.circular(16),
-        border:
-            Border.all(color: theme.colorScheme.outline.withOpacity(0.4)),
+        border: Border.all(
+          color: theme.colorScheme.outline.withValues(alpha: 0.4),
+        ),
       ),
       child: child,
     );
@@ -590,22 +588,27 @@ class _SliderTile extends StatelessWidget {
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(label,
-                      style: const TextStyle(
-                          fontWeight: FontWeight.w600, fontSize: 14)),
-                  Text(subtitle,
-                      style: TextStyle(
-                          fontSize: 11,
-                          color:
-                              theme.colorScheme.onSurface.withOpacity(0.5))),
+                  Text(
+                    label,
+                    style: const TextStyle(
+                      fontWeight: FontWeight.w600,
+                      fontSize: 14,
+                    ),
+                  ),
+                  Text(
+                    subtitle,
+                    style: TextStyle(
+                      fontSize: 11,
+                      color: theme.colorScheme.onSurface.withValues(alpha: 0.5),
+                    ),
+                  ),
                 ],
               ),
             ),
             Container(
-              padding:
-                  const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
               decoration: BoxDecoration(
-                color: theme.colorScheme.primary.withOpacity(0.15),
+                color: theme.colorScheme.primary.withValues(alpha: 0.15),
                 borderRadius: BorderRadius.circular(8),
               ),
               child: Text(
